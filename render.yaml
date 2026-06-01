@@ -3,7 +3,7 @@
 
 services:
   - type: web
-    name: mipto-backend
+    name: miptoadministrator-backend
     runtime: node
     plan: free
     buildCommand: npm install && npm run build
@@ -20,10 +20,10 @@ services:
       - key: JWT_EXPIRES_IN
         value: 8h
       - key: CORS_ORIGIN
-        value: https://mipto-frontend.onrender.com
+        value: https://miptoadministrator-frontend.onrender.com
       - key: ADMIN_EMAIL
         sync: false              # secret — used only by `npm run seed`
       - key: ADMIN_PASSWORD
         sync: false              # secret — used only by `npm run seed`
       - key: ADMIN_NAME
-        value: Luis
+        value: Jesus

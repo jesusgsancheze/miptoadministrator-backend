@@ -12,6 +12,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "20"
+      # Raise V8's heap ceiling so `nest build` doesn't OOM on small instances.
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=2048
       # Render injects PORT automatically; the app reads it via ConfigService.
       - key: MONGODB_URI
         sync: false              # secret — set in the Render dashboard

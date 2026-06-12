@@ -59,18 +59,37 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
   }
 
   /**
-   * Create a new period and clone matching recurrent payments forward.
+   * Create (or reuse) a period and clone matching recurrent payments forward.
    *
-   * Walks prior periods most-recent-first and clones from the first one that
-   * contains a recurrent payment matching this period's half (or `both`).
-   * That way a `recurs on start of month` payment is found even when the
-   * immediately previous period (a mid-month) doesn't carry it.
+   * Strategy: walk every prior period, gather all recurrent payments whose
+   * `recurrentHalf` matches this period's half (or `both`), then dedupe by a
+   * "logical template" key (concept + person + project + account + paymentType
+   * + recurrentHalf). Sorting priors most-recent-first means the dedup keeps
+   * the latest version of each template, so any rename or amount change made
+   * later propagates forward.
    */
-  async openPeriod(dto: any): Promise<{ period: PeriodDocument; clonedPayments: number }> {
-    const period = await this.create(dto);
+  async openPeriod(dto: any): Promise<{ period: PeriodDocument; clonedPayments: number; reusedExisting: boolean }> {
+    let period: PeriodDocument;
+    let reusedExisting = false;
+    try {
+      period = await this.create(dto);
+    } catch (err: any) {
+      // Duplicate key (period already exists) - reuse it and clone into it.
+      if (err?.code === 11000) {
+        const found = await this.model.findOne({
+          year: Number(dto.year), month: Number(dto.month), half: Number(dto.half),
+        });
+        if (!found) throw err;
+        period = found;
+        reusedExisting = true;
+      } else {
+        throw err;
+      }
+    }
 
     const priors = await this.model
       .find({
+        _id: { $ne: period._id },
         $or: [
           { year: { $lt: period.year } },
           { year: period.year, month: { $lt: period.month } },
@@ -80,18 +99,44 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
       .sort({ year: -1, month: -1, half: -1 })
       .exec();
 
-    let recurrents: PaymentDocument[] = [];
+    // Collect candidates from ALL priors, most-recent first.
+    const candidates: PaymentDocument[] = [];
     for (const prior of priors) {
-      recurrents = await this.paymentModel.find({
+      const matches = await this.paymentModel.find({
         period: prior._id,
         isRecurrent: true,
         $or: [{ recurrentHalf: String(period.half) }, { recurrentHalf: 'both' }],
       });
-      if (recurrents.length) break;
+      candidates.push(...matches);
     }
 
+    // Dedupe by a logical-template key so each recurring payment clones once.
+    const keyOf = (p: any) =>
+      [
+        (p.concept || '').trim().toLowerCase(),
+        String(p.payee || ''),
+        String(p.project || ''),
+        String(p.personalCategory || ''),
+        String(p.paymentType || ''),
+        String(p.account || ''),
+        String(p.recurrentHalf || ''),
+      ].join('|');
+    const seen = new Set<string>();
+    const toClone: PaymentDocument[] = [];
+    for (const c of candidates) {
+      const k = keyOf(c);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      toClone.push(c);
+    }
+
+    // Skip templates that already exist in this period (avoids dupes on re-runs).
+    const existingHere = await this.paymentModel.find({ period: period._id });
+    const existingKeys = new Set(existingHere.map(keyOf));
+
     let clonedPayments = 0;
-    for (const src of recurrents) {
+    for (const src of toClone) {
+      if (existingKeys.has(keyOf(src))) continue;
       const clone: any = src.toObject();
       delete clone._id;
       delete clone.createdAt;
@@ -107,6 +152,6 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
       await this.paymentModel.create(clone);
       clonedPayments += 1;
     }
-    return { period, clonedPayments };
+    return { period, clonedPayments, reusedExisting };
   }
 }

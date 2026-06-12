@@ -10,6 +10,22 @@ export class PaymentService extends BaseCrudService<PaymentDocument> {
     super(model, ['period', 'account', 'paymentType', 'payee', 'project', 'personalCategory']);
   }
 
+  /** Translate the frontend's single `recurrence` field
+   *  ('none' | '1' | '2' | 'both') into the stored isRecurrent + recurrentHalf. */
+  private applyRecurrence(dto: any) {
+    if (dto?.recurrence !== undefined) {
+      if (!dto.recurrence || dto.recurrence === 'none') {
+        dto.isRecurrent = false;
+        dto.recurrentHalf = 'both';
+      } else {
+        dto.isRecurrent = true;
+        dto.recurrentHalf = dto.recurrence;
+      }
+      delete dto.recurrence;
+    }
+    return dto;
+  }
+
   /** netAmount = amount - sum(deductions). */
   private computeNet(dto: any, existing?: any): number {
     const amount = dto.amount ?? existing?.amount ?? 0;
@@ -43,12 +59,14 @@ export class PaymentService extends BaseCrudService<PaymentDocument> {
   }
 
   async create(dto: any): Promise<PaymentDocument> {
+    dto = this.applyRecurrence(dto);
     return this.model.create(this.applyDerived(dto));
   }
 
   async update(id: string, dto: any): Promise<PaymentDocument> {
     const existing = await this.model.findById(id);
     if (!existing) throw new NotFoundException(`Resource ${id} not found`);
+    dto = this.applyRecurrence(dto);
     const doc = await this.model.findByIdAndUpdate(
       id,
       this.applyDerived(dto, existing),

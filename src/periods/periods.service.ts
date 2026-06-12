@@ -59,14 +59,18 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
   }
 
   /**
-   * Create a new period and clone the recurrent payments that belong to its
-   * half-month from the most recent prior period (as not-yet-done copies).
+   * Create a new period and clone matching recurrent payments forward.
+   *
+   * Walks prior periods most-recent-first and clones from the first one that
+   * contains a recurrent payment matching this period's half (or `both`).
+   * That way a `recurs on start of month` payment is found even when the
+   * immediately previous period (a mid-month) doesn't carry it.
    */
   async openPeriod(dto: any): Promise<{ period: PeriodDocument; clonedPayments: number }> {
     const period = await this.create(dto);
 
-    const previous = await this.model
-      .findOne({
+    const priors = await this.model
+      .find({
         $or: [
           { year: { $lt: period.year } },
           { year: period.year, month: { $lt: period.month } },
@@ -76,26 +80,32 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
       .sort({ year: -1, month: -1, half: -1 })
       .exec();
 
-    let clonedPayments = 0;
-    if (previous) {
-      const recurrents = await this.paymentModel.find({
-        period: previous._id,
+    let recurrents: PaymentDocument[] = [];
+    for (const prior of priors) {
+      recurrents = await this.paymentModel.find({
+        period: prior._id,
         isRecurrent: true,
         $or: [{ recurrentHalf: String(period.half) }, { recurrentHalf: 'both' }],
       });
-      for (const src of recurrents) {
-        const clone: any = src.toObject();
-        delete clone._id;
-        delete clone.createdAt;
-        delete clone.updatedAt;
-        clone.period = period._id;
-        clone.isDone = false;
-        // Deductions are one-off: a recurrence starts clean at the gross amount.
-        clone.deductions = [];
-        clone.netAmount = clone.amount;
-        await this.paymentModel.create(clone);
-        clonedPayments += 1;
-      }
+      if (recurrents.length) break;
+    }
+
+    let clonedPayments = 0;
+    for (const src of recurrents) {
+      const clone: any = src.toObject();
+      delete clone._id;
+      delete clone.createdAt;
+      delete clone.updatedAt;
+      clone.period = period._id;
+      clone.isDone = false;
+      // A recurrence always starts clean - deductions and partial payments
+      // are per-period and the net resets to the gross.
+      clone.deductions = [];
+      clone.partialPayments = [];
+      clone.paidAmount = 0;
+      clone.netAmount = clone.amount;
+      await this.paymentModel.create(clone);
+      clonedPayments += 1;
     }
     return { period, clonedPayments };
   }

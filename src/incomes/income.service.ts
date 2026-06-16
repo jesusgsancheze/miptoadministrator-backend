@@ -10,6 +10,30 @@ export class IncomeService extends BaseCrudService<IncomeDocument> {
     super(model, ['period', 'account', 'project', 'client']);
   }
 
+  /** Translate the frontend's single `recurrence` field
+   *  ('none' | '1' | '2' | 'both') into the stored isRecurrent + recurrentHalf. */
+  private applyRecurrence(dto: any) {
+    if (dto?.recurrence !== undefined) {
+      if (!dto.recurrence || dto.recurrence === 'none') {
+        dto.isRecurrent = false;
+        dto.recurrentHalf = 'both';
+      } else {
+        dto.isRecurrent = true;
+        dto.recurrentHalf = dto.recurrence;
+      }
+      delete dto.recurrence;
+    }
+    return dto;
+  }
+
+  async create(dto: any): Promise<IncomeDocument> {
+    return super.create(this.applyRecurrence(dto));
+  }
+
+  async update(id: string, dto: any): Promise<IncomeDocument> {
+    return super.update(id, this.applyRecurrence(dto));
+  }
+
   /** Toggle the done / paid flag. */
   async toggleDone(id: string): Promise<IncomeDocument> {
     const doc = await this.model.findById(id);

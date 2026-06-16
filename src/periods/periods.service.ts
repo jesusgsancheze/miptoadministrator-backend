@@ -4,6 +4,7 @@ import { Model } from 'mongoose';
 import { BaseCrudService } from '../common/base-crud.service';
 import { Period, PeriodDocument } from '../schemas/period.schema';
 import { Payment, PaymentDocument } from '../schemas/payment.schema';
+import { Income, IncomeDocument } from '../schemas/income.schema';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -15,6 +16,7 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
   constructor(
     @InjectModel(Period.name) model: Model<PeriodDocument>,
     @InjectModel(Payment.name) private readonly paymentModel: Model<PaymentDocument>,
+    @InjectModel(Income.name) private readonly incomeModel: Model<IncomeDocument>,
   ) {
     super(model);
   }
@@ -68,13 +70,12 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
    * the latest version of each template, so any rename or amount change made
    * later propagates forward.
    */
-  async openPeriod(dto: any): Promise<{ period: PeriodDocument; clonedPayments: number; reusedExisting: boolean }> {
+  async openPeriod(dto: any): Promise<{ period: PeriodDocument; clonedPayments: number; clonedIncomes: number; reusedExisting: boolean }> {
     let period: PeriodDocument;
     let reusedExisting = false;
     try {
       period = await this.create(dto);
     } catch (err: any) {
-      // Duplicate key (period already exists) - reuse it and clone into it.
       if (err?.code === 11000) {
         const found = await this.model.findOne({
           year: Number(dto.year), month: Number(dto.month), half: Number(dto.half),
@@ -100,12 +101,15 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
       .exec();
 
     // Collect candidates from ALL priors, most-recent first.
+    // Some legacy records store `period` as a string instead of an ObjectId,
+    // so match both forms with $in to be robust.
+    const periodIdMatch = (id: any) => ({ $in: [id, String(id)] });
     const candidates: PaymentDocument[] = [];
     for (const prior of priors) {
       const matches = await this.paymentModel.find({
-        period: prior._id,
+        period: periodIdMatch(prior._id),
         isRecurrent: true,
-        $or: [{ recurrentHalf: String(period.half) }, { recurrentHalf: 'both' }],
+        recurrentHalf: { $in: [String(period.half), 'both'] },
       });
       candidates.push(...matches);
     }
@@ -131,7 +135,9 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
     }
 
     // Skip templates that already exist in this period (avoids dupes on re-runs).
-    const existingHere = await this.paymentModel.find({ period: period._id });
+    const existingHere = await this.paymentModel.find({
+      period: periodIdMatch(period._id),
+    });
     const existingKeys = new Set(existingHere.map(keyOf));
 
     let clonedPayments = 0;
@@ -152,6 +158,69 @@ export class PeriodsService extends BaseCrudService<PeriodDocument> {
       await this.paymentModel.create(clone);
       clonedPayments += 1;
     }
-    return { period, clonedPayments, reusedExisting };
+
+    const clonedIncomes = await this.cloneRecurrentIncomes(period, priors, periodIdMatch);
+
+    return { period, clonedPayments, clonedIncomes, reusedExisting };
+  }
+
+  /**
+   * Clone recurrent incomes forward, mirroring the payment logic: gather
+   * recurrent incomes from all priors whose `recurrentHalf` matches this
+   * period's half (or `both`), dedupe by a logical-template key keeping the
+   * most recent version, and skip any that already exist in this period.
+   */
+  private async cloneRecurrentIncomes(
+    period: PeriodDocument,
+    priors: PeriodDocument[],
+    periodIdMatch: (id: any) => any,
+  ): Promise<number> {
+    const candidates: IncomeDocument[] = [];
+    for (const prior of priors) {
+      const matches = await this.incomeModel.find({
+        period: periodIdMatch(prior._id),
+        isRecurrent: true,
+        recurrentHalf: { $in: [String(period.half), 'both'] },
+      });
+      candidates.push(...matches);
+    }
+
+    const keyOf = (i: any) =>
+      [
+        String(i.kind || ''),
+        String(i.project || ''),
+        String(i.client || ''),
+        String(i.account || ''),
+        String(i.recurrentHalf || ''),
+        (i.description || '').trim().toLowerCase(),
+      ].join('|');
+
+    const seen = new Set<string>();
+    const toClone: IncomeDocument[] = [];
+    for (const c of candidates) {
+      const k = keyOf(c);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      toClone.push(c);
+    }
+
+    const existingHere = await this.incomeModel.find({
+      period: periodIdMatch(period._id),
+    });
+    const existingKeys = new Set(existingHere.map(keyOf));
+
+    let clonedIncomes = 0;
+    for (const src of toClone) {
+      if (existingKeys.has(keyOf(src))) continue;
+      const clone: any = src.toObject();
+      delete clone._id;
+      delete clone.createdAt;
+      delete clone.updatedAt;
+      clone.period = period._id;
+      clone.isDone = false;
+      await this.incomeModel.create(clone);
+      clonedIncomes += 1;
+    }
+    return clonedIncomes;
   }
 }

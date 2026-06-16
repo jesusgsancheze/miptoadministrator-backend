@@ -39,6 +39,10 @@ export class Income {
 
   @Prop({ default: false })
   isRecurrent: boolean;
+
+  /** Which half-month a recurrent income belongs to: '1', '2' or 'both'. */
+  @Prop({ enum: ['1', '2', 'both'], default: 'both' })
+  recurrentHalf: string;
 }
 
 export const IncomeSchema = SchemaFactory.createForClass(Income);

@@ -1,8 +1,21 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { BaseCrudService } from '../common/base-crud.service';
 import { Payment, PaymentDocument } from '../schemas/payment.schema';
+
+const ID_FIELDS = ['period', 'account', 'paymentType', 'payee', 'project', 'personalCategory'];
+/** Defensively cast any string ObjectIds to real ObjectIds. Some Mongoose
+ *  update paths skip casting; doing it here makes the stored type consistent. */
+function castIds(doc: any) {
+  for (const f of ID_FIELDS) {
+    const v = doc?.[f];
+    if (typeof v === 'string' && Types.ObjectId.isValid(v)) {
+      doc[f] = new Types.ObjectId(v);
+    }
+  }
+  return doc;
+}
 
 @Injectable()
 export class PaymentService extends BaseCrudService<PaymentDocument> {
@@ -59,14 +72,14 @@ export class PaymentService extends BaseCrudService<PaymentDocument> {
   }
 
   async create(dto: any): Promise<PaymentDocument> {
-    dto = this.applyRecurrence(dto);
+    dto = this.applyRecurrence(castIds(dto));
     return this.model.create(this.applyDerived(dto));
   }
 
   async update(id: string, dto: any): Promise<PaymentDocument> {
     const existing = await this.model.findById(id);
     if (!existing) throw new NotFoundException(`Resource ${id} not found`);
-    dto = this.applyRecurrence(dto);
+    dto = this.applyRecurrence(castIds(dto));
     const doc = await this.model.findByIdAndUpdate(
       id,
       this.applyDerived(dto, existing),
